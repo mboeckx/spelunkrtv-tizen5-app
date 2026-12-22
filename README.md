@@ -22,7 +22,7 @@ Needs Tizen 5.0 or later (2019 TVs and newer).
 | `spelunkr-tv/tvshell.js` | Makes the site work inside the app page: history paths, reload guard, remote keys. |
 | `scripts/build-wgt.sh` | Builds `dist/Spelunkr.wgt`. |
 | `scripts/check-site.mjs` | Checks from a PC that spelunkr.tv still behaves the way the app needs. |
-| `.github/workflows/release.yml` | Builds and publishes the package when you push a `v*` tag. |
+| `.github/workflows/release.yml` | Builds and publishes the package when you press **Run workflow** or push a `v*` tag. |
 | `debug/` | Debug tools: inspector client, `sdb` client, log server and proxy, test scripts. |
 | `dist/` | Built `.wgt` packages (not in git). |
 
@@ -68,7 +68,7 @@ Increase `version` in `config.xml` for each new build.
 ### Release
 
 1. Increase `version` in `spelunkr-tv/config.xml`, for example to `1.2.0`, and commit.
-2. Push a tag with the same version:
+2. On GitHub, open **Actions** > **Release** > **Run workflow** and run it on `main`. It makes the tag from `version`. Or push a tag with the same version:
 
    ```sh
    git tag v1.2.0
