@@ -4,7 +4,12 @@ A Samsung Tizen TV app that runs https://spelunkr.tv/ with the TV remote.
 
 This is an unofficial personal project. It is not made by spelunkr.tv or Samsung, and they do not support it. The app contains no code from spelunkr.tv. It downloads the site at runtime, the same way a browser does.
 
-Tested on a Samsung CU8000 50" (2023, Tizen 9.0, Chromium 120, user agent `SMART-TV; LINUX; Tizen 9.0`).
+Needs Tizen 5.0 or later (2019 TVs and newer).
+
+| TV | How it was tested |
+|---|---|
+| Samsung CU8000 50" (2023, Tizen 9.0, Chromium 120, user agent `SMART-TV; LINUX; Tizen 9.0`) | On the TV (version 1.1.0) |
+| Tizen 5.0 (Chromium 63) and Tizen 5.5 (Chromium 69) | In desktop builds of Chromium 63 and 69, with a local copy of the site. **Not yet on a TV.** |
 
 ## Folder layout
 
@@ -12,6 +17,7 @@ Tested on a Samsung CU8000 50" (2023, Tizen 9.0, Chromium 120, user agent `SMART
 |---|---|
 | `spelunkr-tv/` | The app. Each file goes into the package. |
 | `spelunkr-tv/boot.js` | Loads the site HTML and writes it into the app page, with the fix scripts first. |
+| `spelunkr-tv/legacy.js` | Makes the site run on old TV engines. It does nothing on a new TV. See "Old TVs". |
 | `spelunkr-tv/tvfix.js` | Changes archive.org video URLs to the direct storage-server URL. This is the video fix. |
 | `spelunkr-tv/tvshell.js` | Makes the site work inside the app page: history paths, reload guard, remote keys. |
 | `scripts/build-wgt.sh` | Builds `dist/Spelunkr.wgt`. |
@@ -23,12 +29,29 @@ Tested on a Samsung CU8000 50" (2023, Tizen 9.0, Chromium 120, user agent `SMART
 ## How the app works
 
 1. The TV opens `index.html` (`file:///index.html`).
-2. `boot.js` downloads `https://spelunkr.tv/?tv`. The site sends `Access-Control-Allow-Origin: *`, so the app can read it.
+2. `boot.js` downloads `https://spelunkr.tv/?tv`. The app reads it cross-origin (see "When spelunkr.tv changes").
 3. `boot.js` changes the page path to `/?tv` with `history.replaceState`. The site routes on `location.pathname`.
-4. `boot.js` adds `<base href="https://spelunkr.tv/">`, `tvshell.js`, and `tvfix.js` to the start of `<head>`. Then it writes the page with `document.open()` and `document.write()`.
+4. `boot.js` adds `<base href="https://spelunkr.tv/">`, `legacy.js`, `tvshell.js`, and `tvfix.js` to the start of `<head>`. Then it writes the page with `document.open()` and `document.write()`.
 5. The site's own code runs in the app page. `?tv` turns on the site's TV mode: full-screen layout, no cursor, and remote keys, including Back (`10009`).
 
 The app does not navigate to spelunkr.tv. After a navigation, the app cannot run its own code in the page. The fix must run before the site's player code.
+
+### Old TVs
+
+The site is made for current browsers. `legacy.js` tests the engine, and on an old one `boot.js` gives it the HTML first. All of this happens on the TV, so it also applies to a new version of the site.
+
+| Problem on the old engine | What `legacy.js` does |
+|---|---|
+| `globalThis`, `flat`, `fromEntries`, `allSettled`, `AbortController`, `ResizeObserver` and others are missing | Adds them |
+| `Array.sort` is not stable before Chromium 70, and all viewers must compute the same order | Replaces it with a stable sort |
+| Chromium 63 cannot parse `catch {` and `import.meta` | Changes the text of each site module and loads it from a `blob:` URL |
+| No Navigation API to stop a reload | Changes `location.reload()` in the site code to a restart of the app |
+| No `:is()`, `:has()`, `min()`, `max()`, `clamp()`, `dvh`, `inset` and others in CSS | Rewrites the site's CSS. It computes sizes for the TV screen |
+| No `gap` in flex boxes | Sets margins on the items, and again when the page changes |
+| No `display: contents` in Chromium 63, which the player bar needs | Uses its own CSS for the player bar (`pagePatches`) |
+| Chromium 63 crashes when it draws an animated GIF that is still loading (the TV static on the home page) | Puts the full GIF in the CSS as a `data:` URL |
+
+Known limits: container queries, `color-mix()` and `round()` have no replacement. The optional SPELUNKTV look uses them, so it can look wrong on an old TV. `pagePatches` uses class names of the site, so a redesign of the player bar can break the bar on Tizen 5.0.
 
 ## Build and install
 
@@ -80,12 +103,15 @@ The site changes often. Run the check script after a site update, or when the ap
 node scripts/check-site.mjs
 ```
 
+On 21 December 2026 the site did not send `Access-Control-Allow-Origin` any more, so the "cross-origin reads" checks fail. The app then depends on the TV: `<access origin="*">` in `config.xml` must let the app read other sites without that header. This is not tested on a TV yet.
+
 It tests the site behavior that the app depends on. These are the risks, from most to least likely:
 
 1. **The video URL format.** `tvfix.js` changes only `https://archive.org/download/<item>/<file>` values in `video.src`. If the site builds video URLs in a different way, the fix does nothing. Then the video fails and the site retries again and again. The check script looks for this URL form in the bundle.
 2. **Data outside spelunkr.tv.** The site picks its data server by host name. In the app, the host is not spelunkr.tv, so the site reads Supabase storage. If the site removes that path, the app gets no channel list.
 3. **Cross-origin reads.** `boot.js` needs `Access-Control-Allow-Origin` on the HTML and on the bundle. Without it, the app shows "No connection to spelunkr.tv" and retries.
-4. **Reloads.** `tvshell.js` stops each reload to a `file:` URL and starts the app again. A new kind of navigation can need a change there.
+4. **New syntax.** Tizen 5 cannot parse syntax such as `?.` and `??`. The site does not use it now. If it starts to, the app stops on these TVs, and the check script reports it.
+5. **Reloads.** `tvshell.js` stops each reload to a `file:` URL and starts the app again. A new kind of navigation can need a change there.
 
 If the site owner fixes the seek problem on their side (see "What we found"), you can remove `tvfix.js`.
 
@@ -122,7 +148,7 @@ Other tools in `debug/`:
 | `server.py` | Log server and proxy: `python3 debug/server.py` (uses `PC_IP`, port 8765). It proxies spelunkr.tv and adds `dbg.js` and `tvfix.js` to the HTML. It stores TV logs in `logs.jsonl`. It also sends the code in `cmd.js` to the page, which runs it. Use it only on a home network, and stop it after debugging. |
 | `dbg.js` | Logger for the page: console, errors, video events, `play()` rejections, keys, a state snapshot every 5 s. |
 | `summarize.py` | Prints the TV lines of `logs.jsonl` in a short form (uses `TV_IP`). |
-| `boot-test.mjs` | Runs the `boot.js` flow in the debug page, with `dbg.js` and the app scripts written in inline. Use it to test a change before you build a package. Run `location.reload()` in the page first (see the CSP pitfall). |
+| `boot-test.mjs` | Runs the `boot.js` flow in the debug page, with `dbg.js`, `tvshell.js` and `tvfix.js` written in inline. It does not use `legacy.js`, so it does not work on an old TV. Use it to test a change before you build a package. Run `location.reload()` in the page first (see the CSP pitfall). |
 | `videotest.js` | Plays one URL in an empty page, with an optional seek, and records the video events. |
 | `sdbc.py` | Minimal `sdb` client in Python: `python3 debug/sdbc.py $TV_IP shell "0 debug <appId>"`. |
 | `tv-remote.mjs` | Samsung remote-control WebSocket. It did not work: the TV did not answer. See the pitfalls below. |

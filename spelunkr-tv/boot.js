@@ -9,7 +9,7 @@
     x.open("GET", SITE + "?tv", true);
     x.timeout = 15000;
     x.onload = function () {
-      if (x.status === 200) start(x.responseText);
+      if (x.status === 200) prepare(x.responseText);
       else retry("spelunkr.tv answered " + x.status);
     };
     x.onerror = function () { retry("No connection to spelunkr.tv"); };
@@ -22,10 +22,17 @@
     setTimeout(load, 5000);
   }
 
+  // An old engine cannot run the site as it is (see legacy.js).
+  function prepare(html) {
+    if (!window.__legacy.needed) return start(html);
+    window.__legacy.prepare(html).then(start).catch(function (e) { retry(e.message); });
+  }
+
   function start(html) {
     // The site routes on location.pathname, and this page is /index.html.
     history.replaceState(null, "", "/?tv");
     var head = '<base href="' + SITE + '">' +
+      '<script src="file:///legacy.js"></script>' +
       '<script src="file:///tvshell.js"></script>' +
       '<script src="file:///tvfix.js"></script>';
     html = html.replace(/<head[^>]*>/i, function (tag) { return tag + head; });

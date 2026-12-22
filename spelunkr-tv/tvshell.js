@@ -12,12 +12,16 @@
 
   // The site reloads the page in some cases (CRT switch, error recovery). The TV has no file
   // at file:///<path> and shows its error page, so start the app again instead.
+  // An engine without the Navigation API gets site code that calls __tvRestart (see legacy.js).
+  window.__tvRestart = function () { location.replace("file:///index.html"); };
   if (window.navigation) {
     navigation.addEventListener("navigate", function (e) {
       if (e.destination.sameDocument || !e.cancelable) return;
-      if (new URL(e.destination.url).protocol !== "file:") return;
+      var url = new URL(e.destination.url);
+      // The restart below is a navigation too.
+      if (url.protocol !== "file:" || url.pathname === "/index.html") return;
       e.preventDefault();
-      setTimeout(function () { location.replace("file:///index.html"); }, 0);
+      setTimeout(window.__tvRestart, 0);
     });
   }
 
