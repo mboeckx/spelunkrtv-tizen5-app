@@ -39,6 +39,12 @@ if (bundlePath) {
   // The site's own TV mode: layout and remote keys.
   check("bundle has the ?tv mode", js.includes("[?&]tv(=|&|$)"));
 
+  // legacy.js changes `catch {` and import.meta, but it cannot change newer syntax. Tizen 5 needs this.
+  const code = js.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, '""');
+  const newer = code.match(/[\w$)\]]\?\.[a-zA-Z_$[(]|[\w$)\]]\?\?[\w$("'`[{]|(?:\?\?|\|\||&&)=[^=]/);
+  check("bundle has no syntax newer than Chromium 63", !newer,
+    newer ? `found "${code.substr(Math.max(0, newer.index - 20), 50)}"` : "");
+
   // Outside spelunkr.tv the site reads its data from Supabase storage.
   const supabase = (js.match(/https:\/\/[a-z0-9]+\.supabase\.co/) || [])[0];
   check("bundle has a Supabase URL", !!supabase, supabase || "");
