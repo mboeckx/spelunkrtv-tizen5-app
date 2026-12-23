@@ -138,7 +138,8 @@
     var queueCheck = function () {
       if (queued || !observers.length) return;
       queued = true;
-      requestAnimationFrame(checkSizes);
+      // After the frame, when the sizes are known. A read before it would make the engine do the layout twice.
+      requestAnimationFrame(function () { setTimeout(checkSizes, 0); });
     };
     window.ResizeObserver = function (callback) { this._callback = callback; this._sizes = new Map(); };
     window.ResizeObserver.prototype = {
@@ -183,8 +184,33 @@
   function lowerReloads(code) {
     return code.replace(/(?:[\w$]+\.)?\blocation\.reload\(\)/g, "window.__tvRestart()");
   }
+
+  // The site draws the full guide again for each channel schedule that arrives: 40 times after the start.
+  // This puts the updates together, and lets the remote go first. The first one goes through immediately.
+  var updates = new Map(), lastKey = 0;
+  window.addEventListener("keydown", function () { lastKey = Date.now(); }, true);
+  legacy.update = function (listeners, value) {
+    var u = updates.get(listeners);
+    if (!u) updates.set(listeners, u = { last: 0, timer: 0 });
+    if (u.timer) return;
+    var first = Date.now();
+    (function send() {
+      var now = Date.now(), wait = u.last + 1000 - now;
+      if (now - first < 3000) wait = Math.max(wait, lastKey + 400 - now);
+      if (wait > 0) { u.timer = setTimeout(send, wait); return; }
+      u.timer = 0;
+      u.last = now;
+      listeners.forEach(function (listener) { listener(value()); });
+    })();
+  };
+  function lowerUpdates(code) {
+    return code.replace(/\bfor\(const (\w+) of ([\w$]+)\)\1\(([\w$]+)\)\}/g, function (all, item, listeners, value, at) {
+      if (code.slice(at - value.length - 3, at) !== value + "++;") return all;
+      return "window.__legacy.update(" + listeners + ",function(){return " + value + "})}";
+    });
+  }
   function lowerScript(code, url) {
-    return lowerReloads(code)
+    return lowerUpdates(lowerReloads(code))
       .replace(/\bcatch\s*\{/g, "catch(__unused){")
       .replace(/\bimport\.meta\b/g, "({url:" + JSON.stringify(url) + "})")
       .replace(/\bimport\(/g, "window.__legacy.load(" + JSON.stringify(url) + ",");
@@ -441,16 +467,46 @@
     }
     return selector;
   }
+  // Marks the subjects that the DOM changes can affect, or all of them without `records`. The guide has
+  // thousands of elements and changes all the time, so a search of the full page for each change is too slow.
   // In order: the subject of a rule can use the attribute of an earlier rule.
-  function markHas() {
+  function markHas(records) {
+    var root = document.documentElement, up = new Set(), down = new Set();
+    function addUp(el) { for (; el && !up.has(el); el = el.parentElement) up.add(el); }
+    if (!Array.isArray(records)) down.add(root);
+    else records.forEach(function (r) {
+      addUp(r.target);
+      if (r.type === "attributes") down.add(r.target);
+      else r.addedNodes.forEach(function (n) { if (n.nodeType === 1 && root.contains(n)) down.add(n); });
+    });
+    var all = down.has(root);
+    if (all) down = new Set([root]);
+
     hasRules.forEach(function (rule, n) {
-      var name = "data-has-" + n, subjects = document.querySelectorAll(rule.subject);
-      var old = new Set(document.querySelectorAll("[" + name + "]"));
-      subjects.forEach(function (el) {
-        if (!el.querySelector(rule.find)) return;
-        if (!old.delete(el)) el.setAttribute(name, "");
+      var name = "data-has-" + n, subjects = new Set();
+      // Most rules are for a look (a class on <html>) that is not on.
+      if (rule.root === undefined) rule.root = (rule.subject.match(/^html[^\s>+~]*(?=[\s>])/) || [""])[0];
+      if (rule.root && !root.matches(rule.root)) {
+        if (all) document.querySelectorAll("[" + name + "]").forEach(function (el) { el.removeAttribute(name); });
+        return;
+      }
+      // A change can also affect the siblings of the element.
+      if (rule.siblings === undefined) rule.siblings = /[+~]|:(first|last|nth|only|empty)/.test(rule.subject);
+      up.forEach(function (el) { if (el.matches(rule.subject)) subjects.add(el); });
+      down.forEach(function (el) {
+        var within = rule.siblings && el.parentElement || el;
+        if (within.matches(rule.subject)) subjects.add(within);
+        within.querySelectorAll(rule.subject).forEach(function (e) { subjects.add(e); });
+        // These can have the attribute from before the change.
+        if (el.hasAttribute(name)) subjects.add(el);
+        el.querySelectorAll("[" + name + "]").forEach(function (e) { subjects.add(e); });
       });
-      old.forEach(function (el) { el.removeAttribute(name); });
+      subjects.forEach(function (el) {
+        var on = el.matches(rule.subject) && !!el.querySelector(rule.find);
+        if (on === el.hasAttribute(name)) return;
+        if (on) el.setAttribute(name, ""); else el.removeAttribute(name);
+        down.add(el);
+      });
     });
   }
 
@@ -600,10 +656,17 @@
   // and placeClock() measures where the elapsed time goes.
   function pagePatches() {
     // Engines without flex gap also shrink the heading of the text pages to nothing.
-    var shrink = has.flexGap ? "" : ".about-main>*{flex-shrink:0}";
-    if (has.contents) return shrink;
+    var patches = has.flexGap ? "" : ".about-main>*{flex-shrink:0}";
+    // Old engines give each element after a moving one its own layer: 400 layers in the guide for the snow on
+    // one channel. The progress bar moves less than a pixel each second, but its transition does a layout of the
+    // page for each frame.
+    patches += ".grid-row *,.grid-row *::before,.grid-row *::after{animation:none!important;will-change:auto!important}" +
+      ".grid-row[data-away]>*{display:none!important}" +
+      ".vcr-bar-fill,.vcr-bar-thumb{transition:none!important}" +
+      ".app--guide .stage-info-col,.app--guide .tv-grid{contain:layout paint}";
+    if (has.contents) return patches;
     var watch = "html.theme-8s.tv .stage--watch ", wide = "html.theme-8s.tv:not(.crt) .stage--watch .stage-video-col ";
-    return shrink + ".app>.app--guide{min-height:0;height:auto}" + // has an inline display:contents
+    return patches + ".app>.app--guide{min-height:0;height:auto}" + // has an inline display:contents
       [".stage-player-header", ".stage-player-info", ".desc-box", ".player-info-current", ".player-info-title-row",
       ".vcr-progress", ".stage-keys"].map(function (c) { return watch + c; }).join(",") +
       "{display:grid;position:absolute;top:0;right:0;bottom:0;left:0;width:auto;height:auto;max-width:none;max-height:none;" +
@@ -633,11 +696,12 @@
 
   // Puts margins between the items of each flex box that has a gap. Runs before the next paint.
   var given = new WeakMap(); // item -> the margin properties set here
-  function setMargin(item, side, gap) {
-    var base = getComputedStyle(item)[side === "Left" ? "marginLeft" : side === "Right" ? "marginRight"
-      : side === "Top" ? "marginTop" : "marginBottom"];
-    item.style["margin" + side] = base === "0px" ? "calc(" + gap + ")" : "calc(" + base + " + (" + gap + "))";
-    given.set(item, (given.get(item) || []).concat("margin" + side));
+  function marginWrite(item, side, gap) {
+    var name = "margin" + side, base = getComputedStyle(item)[name];
+    return function () {
+      item.style[name] = base === "0px" ? "calc(" + gap + ")" : "calc(" + base + " + (" + gap + "))";
+      given.set(item, (given.get(item) || []).concat(name));
+    };
   }
   function clearMargins(item) {
     (given.get(item) || []).forEach(function (name) { item.style[name] = ""; });
@@ -656,17 +720,27 @@
     return autoMargins.some(function (selectors) { return item.matches(selectors); });
   }
 
-  function spaceItems(box) {
-    var i, items = [];
-    for (i = 0; i < box.children.length; i++) clearMargins(box.children[i]);
-    box.removeAttribute("data-gap-before");
-    box.removeAttribute("data-gap-after");
-    var style = getComputedStyle(box);
+  // First all changes, then all reads, then all changes again: a read after a change makes the engine
+  // calculate the styles of the page again.
+  function spaceBoxes(boxes) {
+    var writes = [], wraps = [];
+    boxes.forEach(function (box) {
+      for (var i = 0; i < box.children.length; i++) clearMargins(box.children[i]);
+      if (box.hasAttribute("data-gap-before")) box.removeAttribute("data-gap-before");
+      if (box.hasAttribute("data-gap-after")) box.removeAttribute("data-gap-after");
+    });
+    boxes.forEach(function (box) { spaceItems(box, writes, wraps); });
+    writes.forEach(function (write) { write(); });
+    wraps.forEach(function (wrap) { wrap(); });
+  }
+
+  function spaceItems(box, writes, wraps) {
+    var i, items = [], style = getComputedStyle(box);
     if (style.display !== "flex" && style.display !== "inline-flex") return;
     var row = style.getPropertyValue("--gap-row").trim(), column = style.getPropertyValue("--gap-column").trim();
     var vertical = style.flexDirection.indexOf("column") === 0, reverse = /reverse/.test(style.flexDirection);
-    var gap = vertical ? row : column;
-    if (zero(gap) && (zero(row) || style.flexWrap === "nowrap")) return;
+    var gap = vertical ? row : column, wrap = style.flexWrap;
+    if (zero(gap) && (zero(row) || wrap === "nowrap")) return;
 
     var order = new Map();
     box.childNodes.forEach(function (node) {
@@ -685,59 +759,102 @@
         var item = items[i], before = items[i - 1];
         // margin-left:auto already makes the space.
         if (item && !vertical && getComputedStyle(item).marginLeft !== "0px" && hasAutoMargin(item)) continue;
-        if (item) setMargin(item, vertical ? (reverse ? "Bottom" : "Top") : (reverse ? "Right" : "Left"), gap);
-        else if (before) setMargin(before, vertical ? "Bottom" : "Right", gap);
+        if (item) writes.push(marginWrite(item, vertical ? (reverse ? "Bottom" : "Top") : (reverse ? "Right" : "Left"), gap));
+        else if (before) writes.push(marginWrite(before, vertical ? "Bottom" : "Right", gap));
       }
       if (items.length && !reverse) {
-        if (hasPseudo(box, "::before")) box.setAttribute("data-gap-before", vertical ? "Bottom" : "Right");
-        if (hasPseudo(box, "::after")) box.setAttribute("data-gap-after", vertical ? "Top" : "Left");
+        if (hasPseudo(box, "::before")) writes.push(function () { box.setAttribute("data-gap-before", vertical ? "Bottom" : "Right"); });
+        if (hasPseudo(box, "::after")) writes.push(function () { box.setAttribute("data-gap-after", vertical ? "Top" : "Left"); });
       }
     }
-    if (!vertical && style.flexWrap === "wrap") {
-      var first = items.filter(Boolean)[0], top = first && first.offsetTop + first.offsetHeight, last = top, wrapped = [];
-      items.forEach(function (item) {
-        if (!item || item.offsetTop < top) return;
-        wrapped.push({ item: item, start: item.offsetTop >= last });
-        last = Math.max(last, item.offsetTop + item.offsetHeight);
-      });
-      wrapped.forEach(function (w) {
-        if (w.start) w.item.style.marginLeft = "";
-        if (!zero(row)) setMargin(w.item, "Top", row);
-      });
-    }
+    if (!vertical && wrap === "wrap") wraps.push(function () { spaceLines(items, row); });
+  }
+  function spaceLines(items, row) {
+    var first = items.filter(Boolean)[0], top = first && first.offsetTop + first.offsetHeight, last = top, wrapped = [];
+    items.forEach(function (item) {
+      if (!item || item.offsetTop < top) return;
+      wrapped.push({ item: item, start: item.offsetTop >= last });
+      last = Math.max(last, item.offsetTop + item.offsetHeight);
+    });
+    wrapped.forEach(function (w) {
+      if (w.start) w.item.style.marginLeft = "";
+      if (!zero(row)) marginWrite(w.item, "Top", row)();
+    });
   }
 
   var gapSelector = "";
   function setGapSelector() { gapSelector = Object.keys(gapClasses).map(function (c) { return "." + c; }).join(","); }
-  function spaceWithin(roots) {
+  function spaceWithin(roots, boxes) {
     if (!gapSelector) return;
-    var boxes = new Set();
+    function add(box) { if (!box.closest("[data-away]")) boxes.add(box); }
     roots.forEach(function (el) {
       if (el.nodeType !== 1 || !el.isConnected && !document.contains(el)) return;
-      if (el.parentElement && el.parentElement.matches(gapSelector)) boxes.add(el.parentElement);
-      if (el.matches(gapSelector)) boxes.add(el);
-      el.querySelectorAll(gapSelector).forEach(function (box) { boxes.add(box); });
+      if (el.parentElement && el.parentElement.matches(gapSelector)) add(el.parentElement);
+      if (el.matches(gapSelector)) add(el);
+      el.querySelectorAll(gapSelector).forEach(add);
     });
-    boxes.forEach(spaceItems);
+    if (boxes.size) spaceBoxes(boxes);
   }
   function watchFlexGaps() {
     new MutationObserver(function (records) {
-      var roots = new Set();
+      var roots = new Set(), boxes = new Set();
       records.forEach(function (r) {
         if (r.type === "attributes") { roots.add(r.target); return; }
-        if (r.target.nodeType === 1 && gapSelector && r.target.matches(gapSelector)) spaceLater(r.target);
+        if (r.target.nodeType === 1 && gapSelector && r.target.matches(gapSelector)) roots.add(r.target);
         r.addedNodes.forEach(function (n) { roots.add(n); });
       });
-      spaceWithin(roots);
-      later.forEach(spaceItems);
-      later.clear();
+      spaceWithin(roots, boxes);
     }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "hidden"] });
-    window.addEventListener("resize", function () { spaceWithin([document.documentElement]); });
+    window.addEventListener("resize", function () { spaceWithin([document.documentElement], new Set()); });
   }
-  var later = new Set();
-  function spaceLater(box) { later.add(box); }
 
-  // ---- 5. The page ----
+  // ---- 5. The rows of the guide ----
+
+  // The guide has 43 channels and shows 6. This hides the content of the rows that are more than a screen away,
+  // like content-visibility (Chromium 85). The row itself keeps its height, so the scroll position stays correct.
+  var away = { grid: null, rows: null, state: "", off: false };
+  function placeRows() {
+    var grid = away.grid, rows = away.rows, view = grid.getBoundingClientRect(), shown = [], hidden = [];
+    if (!view.height) return;
+    var boxes = [].map.call(rows, function (row) { return row.getBoundingClientRect(); });
+    boxes.forEach(function (box, n) {
+      var near = box.bottom > view.top - view.height && box.top < view.bottom + view.height;
+      if (near === !rows[n].hasAttribute("data-away")) return;
+      (near ? shown : hidden).push(rows[n]);
+    });
+    shown.forEach(function (row) { row.removeAttribute("data-away"); });
+    var height = hidden.length && !away.checked ? grid.scrollHeight : 0;
+    hidden.forEach(function (row) { row.setAttribute("data-away", ""); });
+    if (height) {
+      away.checked = true;
+      if (grid.scrollHeight !== height) { // the content sets the height of a row
+        away.off = true;
+        shown = [].filter.call(rows, function (row) { return row.hasAttribute("data-away"); });
+        shown.forEach(function (row) { row.removeAttribute("data-away"); });
+      }
+    }
+    if (!has.flexGap && shown.length) spaceWithin(shown, new Set());
+  }
+  function checkRows() {
+    var grid = document.querySelector(".tv-grid");
+    if (!grid || away.off) return;
+    if (grid !== away.grid) {
+      away = { grid: grid, rows: grid.getElementsByClassName("grid-row"), state: "", off: false, checked: false };
+      // This event comes before the frame, so the rows are there when the guide moves.
+      grid.addEventListener("scroll", function () { if (!away.off && away.grid === grid) placeRows(); });
+    }
+    var app = grid.closest(".app"), state = away.rows.length + document.documentElement.className + (app && app.className);
+    if (state === away.state) return;
+    away.state = state;
+    if (away.rows.length) placeRows();
+  }
+  function watchRows() {
+    new MutationObserver(checkRows).observe(document,
+      { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+    window.addEventListener("resize", function () { away.state = ""; checkRows(); });
+  }
+
+  // ---- 6. The page ----
 
   // boot.js calls this with the site's HTML and gets back HTML that this engine can run.
   legacy.prepare = function (html) {
@@ -773,7 +890,9 @@
       new MutationObserver(markHas).observe(document,
         { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "open"] });
     }
-    if (!has.flexGap) { setGapSelector(); watchFlexGaps(); }
+    if (!has.flexGap) setGapSelector();
+    watchRows(); // before the gap observer, which skips the hidden rows
+    if (!has.flexGap) watchFlexGaps();
     if (!has.contents) {
       new MutationObserver(placeClock).observe(document, { childList: true, subtree: true });
       setInterval(placeClock, 1000); // the width of the time text changes
