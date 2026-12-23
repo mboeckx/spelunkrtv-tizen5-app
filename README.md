@@ -50,8 +50,18 @@ The site is made for current browsers. `legacy.js` tests the engine, and on an o
 | No `gap` in flex boxes | Sets margins on the items, and again when the page changes |
 | No `display: contents` in Chromium 63, which the player bar needs | Uses its own CSS for the player bar (`pagePatches`) |
 | Chromium 63 crashes when it draws an animated GIF that is still loading (the TV static on the home page) | Puts the full GIF in the CSS as a `data:` URL |
+| The guide is slow: these engines have no `content-visibility`, and give each element after a moving one its own layer | See "Speed of the guide" |
 
 Known limits: container queries, `color-mix()` and `round()` have no replacement. The optional SPELUNKTV look uses them, so it can look wrong on an old TV. `pagePatches` uses class names of the site, so a redesign of the player bar can break the bar on Tizen 5.0.
+
+#### Speed of the guide
+
+The guide has more than 7,000 elements, so work for the full page on each key press is too slow on a TV. `legacy.js` does this on old engines:
+
+- It hides the content of channel rows that are more than one screen away (`placeRows`).
+- It stops animations inside the guide rows and the transition of the progress bar. One animated row made 400 layers, and the transition did a layout of the page for each frame.
+- It puts the updates together when the channel schedules load, and lets key presses go first (`legacy.update`). The site draws the full guide again for each of the 43 schedules.
+- It checks `:has()` and the flex gaps only where the page changed, and it does all reads before all writes.
 
 ## Build and install
 
