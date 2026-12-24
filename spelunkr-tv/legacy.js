@@ -188,7 +188,6 @@
   // The site draws the full guide again for each channel schedule that arrives: 40 times after the start.
   // This puts the updates together, and lets the remote go first. The first one goes through immediately.
   var updates = new Map(), lastKey = 0;
-  window.addEventListener("keydown", function () { lastKey = Date.now(); }, true);
   legacy.update = function (listeners, value) {
     var u = updates.get(listeners);
     if (!u) updates.set(listeners, u = { last: 0, timer: 0 });
@@ -209,8 +208,41 @@
       return "window.__legacy.update(" + listeners + ",function(){return " + value + "})}";
     });
   }
+
+  // The site draws all rows of the guide again when the highlight moves. This skips the rows that did not change.
+  legacy.row = function (component) {
+    if (!component || component.__tvRow) return;
+    component.__tvRow = true;
+    component.shouldComponentUpdate = function (next) {
+      var now = this.props;
+      return Object.keys(next).concat(Object.keys(now)).some(function (k) { return next[k] !== now[k]; });
+    };
+  };
+  // The guide cells tell what plays now on each channel. archive.org needs time to give the location of a video, so
+  // this asks for it when the highlight comes near a channel, before the site loads the video.
+  var playing = {}, askTimer = 0;
+  legacy.playing = function (channel, item) {
+    if (channel && item && item.id) playing[channel.id] = item.id;
+  };
+  function askLocations() {
+    var row = document.querySelector(".grid-row.highlighted");
+    if (!row || !window.__tvLocate) return;
+    [row, row.nextElementSibling, row.previousElementSibling].reduce(function (before, r) {
+      var id = r && playing[r.getAttribute("data-channel")];
+      return id ? before.then(function () { return window.__tvLocate(id); }) : before;
+    }, Promise.resolve());
+  }
+  function lowerGuide(code) {
+    return code
+      .replace(/function [\w$]+\(\{channel:[\w$]+,channelNumber:[\w$]+,schedule:[^{}]*\bisHighlighted:[^{}]*\}\)\{/,
+        "$&window.__legacy.row(this);")
+      .replace(/function [\w$]+\(\{channel:([\w$]+),item:([\w$]+),isCurrent:([\w$]+),[^{}]*\}\)\{/,
+        "$&$3&&window.__legacy.playing($1,$2);")
+      .replace(/function [\w$]+\(\{channel:([\w$]+),cell:([\w$]+),[^{}]*\}\)\{/,
+        "$&$2.isCurrent&&window.__legacy.playing($1,$2.onNow);");
+  }
   function lowerScript(code, url) {
-    return lowerUpdates(lowerReloads(code))
+    return lowerGuide(lowerUpdates(lowerReloads(code)))
       .replace(/\bcatch\s*\{/g, "catch(__unused){")
       .replace(/\bimport\.meta\b/g, "({url:" + JSON.stringify(url) + "})")
       .replace(/\bimport\(/g, "window.__legacy.load(" + JSON.stringify(url) + ",");
@@ -885,6 +917,12 @@
     gapClasses = state.gaps;
     autoMargins = state.autos;
     hasRules = state.has;
+    // Here and not at the top of the file: document.open() removes the listeners on window.
+    window.addEventListener("keydown", function () {
+      lastKey = Date.now();
+      clearTimeout(askTimer);
+      askTimer = setTimeout(askLocations, 200);
+    }, true);
     if (!has.has) {
       // Before the gap observer, because these rules can change a gap.
       new MutationObserver(markHas).observe(document,

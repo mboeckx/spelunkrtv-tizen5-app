@@ -38,6 +38,11 @@ if (bundlePath) {
   check("bundle builds archive.org/download URLs", js.includes("https://archive.org/download/"));
   // The site's own TV mode: layout and remote keys.
   check("bundle has the ?tv mode", js.includes("[?&]tv(=|&|$)"));
+  // Without these the app works, but loading a channel or moving in the guide is slower (see "Speed of the guide").
+  check("bundle has the tvpreview setting", js.includes('.get("tvpreview")'));
+  check("legacy.js finds the guide rows and cells",
+    /function [\w$]+\(\{channel:[\w$]+,channelNumber:[\w$]+,schedule:[^{}]*\bisHighlighted:[^{}]*\}\)\{/.test(js) &&
+    /function [\w$]+\(\{channel:[\w$]+,item:[\w$]+,isCurrent:[\w$]+,[^{}]*\}\)\{/.test(js));
 
   // `??` before a quote is left out, because the site has it in texts.
   // legacy.js changes `catch {` and import.meta, but it cannot change newer syntax. Tizen 5 needs this.
