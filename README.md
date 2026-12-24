@@ -30,7 +30,7 @@ Needs Tizen 5.0 or later (2019 TVs and newer).
 
 1. The TV opens `index.html` (`file:///index.html`).
 2. `boot.js` downloads `https://spelunkr.tv/?tv`. The app reads it cross-origin (see "When spelunkr.tv changes").
-3. `boot.js` changes the page path to `/?tv` with `history.replaceState`. The site routes on `location.pathname`.
+3. `boot.js` changes the page path to `/?tv&tvpreview=1000` with `history.replaceState`. The site routes on `location.pathname`. `tvpreview` is the time in ms that the guide waits on a channel before it loads the video. The site's default is 3000.
 4. `boot.js` adds `<base href="https://spelunkr.tv/">`, `legacy.js`, `tvshell.js`, and `tvfix.js` to the start of `<head>`. Then it writes the page with `document.open()` and `document.write()`.
 5. The site's own code runs in the app page. `?tv` turns on the site's TV mode: full-screen layout, no cursor, and remote keys, including Back (`10009`).
 
@@ -61,6 +61,8 @@ The guide has more than 7,000 elements, so work for the full page on each key pr
 - It hides the content of channel rows that are more than one screen away (`placeRows`).
 - It stops animations inside the guide rows and the transition of the progress bar. One animated row made 400 layers, and the transition did a layout of the page for each frame.
 - It puts the updates together when the channel schedules load, and lets key presses go first (`legacy.update`). The site draws the full guide again for each of the 43 schedules.
+- It draws only the rows that changed when the highlight moves (`legacy.row`). The site draws all 43.
+- It asks archive.org for the video location of the highlighted channel and its two neighbours before the site loads the video (`legacy.playing`, `askLocations`).
 - It checks `:has()` and the flex gaps only where the page changed, and it does all reads before all writes.
 
 ## Build and install
@@ -206,14 +208,15 @@ Weak Wi-Fi can also stop playback. Our TV had a weak 5 GHz signal and works on 2
 - `<base href="https://spelunkr.tv/">` also applies to `history.pushState("/x")`. The result is a cross-origin URL, and the call throws. `tvshell.js` resolves these URLs against `location.href`.
 - `location.origin` is `file://` in the app, and requests send `Origin: null`. A server must answer `*` or `null` in `Access-Control-Allow-Origin`. archive.org answers `null`.
 - The site's clock check (`${location.origin}/?_clock=`) fails in the app. The site catches the error and uses the TV clock.
-- `document.open()` removes the event listeners on `window`. Add listeners in scripts that the written page loads (`tvshell.js`), not in `boot.js`.
+- `document.open()` removes the event listeners on `window`. Add listeners in scripts that run in the written page (`tvshell.js`), not in `boot.js`. In `legacy.js`, add them in `legacy.run`, because the rest of that file runs only before `document.open()`.
 - The TV keeps CH▲▼ and the media keys unless the app registers them with `tizen.tvinputdevice`. This needs the `tv.inputdevice` privilege. Arrows, Enter and Back reach the page without registration.
 - spelunkr.tv sends `X-Frame-Options: SAMEORIGIN`. An `<iframe>` of the site does not work.
 
 ### tvfix.js
 
 - The getters for `src`, `currentSrc` and `getAttribute("src")` give back the site's original URL. The site compares `src` with the URL that it set, and sets it again when they differ. A changed getter value can start a reload loop.
-- The metadata request is synchronous. The site sets `currentTime` immediately after `src`, so the final URL must be ready at that time.
+- The metadata request must not be synchronous. archive.org needs 0.4 to 0.8 s or more, and the app stops for that time on each channel change (versions before 1.2.2).
+- A `<video>` that waits for the location still has the previous file. `tvfix.js` keeps `currentTime` and `play()` for later and hides the media events of the previous file.
 - A `HEAD` to the storage-server URL has no CORS header. You cannot read the redirect target from the page. Use the metadata API.
 - The site's 4:3 crop feature (`crop43`) reads `currentSrc`. It works because of the getter.
 

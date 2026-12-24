@@ -30,7 +30,8 @@
 
   function start(html) {
     // The site routes on location.pathname, and this page is /index.html.
-    history.replaceState(null, "", "/?tv");
+    // tvpreview: how long (ms) the guide waits on a channel before it loads the video. The site's default is 3000.
+    history.replaceState(null, "", "/?tv&tvpreview=1000");
     var head = '<base href="' + SITE + '">' +
       '<script src="file:///legacy.js"></script>' +
       '<script src="file:///tvshell.js"></script>' +
